@@ -1,0 +1,18 @@
+{
+  "name": "LiFT",
+  "version": "1.0.0",
+  "release_date": "2026-08-31",
+  "paper_status": "Accepted to Findings of EMNLP 2026",
+  "paper_checkpoint": "epoch 399",
+  "training_virtual_nodes": [
+    0,
+    10
+  ],
+  "sampling_virtual_nodes": [
+    0,
+    5
+  ],
+  "checkpoint_file_id": "1gcj5H7cY25KWZZ0FYWVQ7k4z-PozaHdi",
+  "conditions_file_id": "1M_ycmBpPKMkaCygVj3e3-Eptua5VUKB1",
+  "syntax_check": "passed"
+}

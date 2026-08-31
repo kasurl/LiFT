@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+title: "LiFT: Language-Informed Flow Matching for Trend-Guided Structure-Based 3D Molecular Generation"
+message: "If you use LiFT, please cite this work and the upstream DrugFlow work."
+type: software
+authors:
+  - family-names: Gao
+    given-names: Tianyu
+  - family-names: Su
+    given-names: Zhikai
+  - family-names: Li
+    given-names: Jiashu
+  - family-names: Gao
+    given-names: Wenjun
+  - family-names: Ying
+    given-names: Zichuan
+  - family-names: Zhao
+    given-names: Zhe
+  - family-names: Zhang
+    given-names: Fei
+  - family-names: Wei
+    given-names: Ye
+license: MIT
+version: "1.0.0"
+date-released: 2026-08-31
+keywords:
+  - structure-based drug design
+  - molecular generation
+  - flow matching
+  - language-conditioned generation
