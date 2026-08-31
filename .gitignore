@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editors and operating systems
+.DS_Store
+.idea/
+.vscode/
+
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Environments and logs
+.venv/
+venv/
+runs/
+logs/
+wandb/
+lightning_logs/
+
+# Datasets, third-party models, checkpoints, and generated artifacts
+crossdocked*/
+processed_crossdocked*/
+external/
+checkpoints/
+outputs/
+artifacts/
+samples/
+stage1/
+analysis_results/
+smiles_eval_results/
+
+# Generated metadata and model files
+train_smiles.csv
+test_smiles.csv
+*.ckpt
+*.pth
+*.pt
+*.pkl
+*.pkl.gz
+*.npz
+*.npy
+!src/default/size_distribution.npy
+!src/analysis/SA_Score/fpscores.pkl.gz
+!src/sbdd_metrics/fpscores.pkl.gz
+
+# Result documents
+*_results.csv
+*_metrics.csv
+*_comparison*.csv

@@ -1,0 +1,352 @@
+import os
+import re
+import time
+import json
+import pandas as pd
+import numpy as np
+from Bio.PDB import PDBParser
+from rdkit import Chem
+from rdkit.Chem import Descriptors
+from openai import OpenAI
+from tqdm import tqdm
+
+# ==========================================
+
+# ==========================================
+api_key = os.environ.get("LLM_API_KEY")
+if not api_key:
+    raise RuntimeError("Set LLM_API_KEY before running this script.")
+client = OpenAI(api_key=api_key, base_url=os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1"))
+MODEL_NAME = os.environ.get("LLM_MODEL", "gpt-4o")
+
+# ==========================================
+
+# ==========================================
+
+import numpy as np
+import os
+import json
+from sklearn.decomposition import PCA
+from Bio.PDB import PDBParser
+from rdkit import Chem
+from rdkit.Chem import Descriptors
+import io
+import logging
+from rdkit import rdBase, RDLogger
+
+
+rdBase.LogToPythonLogger()
+rdkit_logger = logging.getLogger('rdkit')
+
+def check_smiles_with_error(smi):
+    log_capture = io.StringIO()
+    handler = logging.StreamHandler(log_capture)
+    rdkit_logger.addHandler(handler)
+    
+    mol = Chem.MolFromSmiles(smi)
+    
+    rdkit_logger.removeHandler(handler)
+    error_msg = log_capture.getvalue().strip()
+    
+    return mol, error_msg
+# ==========================================
+
+# ==========================================
+def analyze_pocket_and_ligand(pdb_path, ref_smiles, output_dir="analysis_results"):
+    parser = PDBParser(QUIET=True)
+    try:
+        target_id = os.path.basename(pdb_path).replace('.pdb', '')
+        structure = parser.get_structure(target_id, pdb_path)
+    except Exception as e:
+        return None
+
+
+    
+    all_coords = np.array([atom.get_coord() for atom in structure.get_atoms()])
+    if len(all_coords) == 0: return None
+    center = np.mean(all_coords, axis=0)
+    pca = PCA(n_components=3)
+    pca.fit(all_coords)
+    dims = np.sqrt(pca.explained_variance_) 
+    aspect_ratio = max(dims) / min(dims) 
+    shape_desc = "tunnel-like" if aspect_ratio > 2.0 else "oval" if aspect_ratio > 1.4 else "globular"
+
+    
+    hydrophobic_res = {'ALA', 'VAL', 'ILE', 'LEU', 'MET', 'PHE', 'TYR', 'TRP', 'PRO'}
+    acidic_res = {'ASP', 'GLU'} 
+    basic_res = {'ARG', 'LYS', 'HIS'} 
+    metal_elements = {'ZN', 'MG', 'CA', 'FE', 'MN', 'CU'}
+    
+    anchors = {'acidic': [], 'basic': [], 'aromatic': [], 'hydrophobic': []}
+    metals_found = []
+    net_charge = 0
+    seen_residues = set()
+
+    for atom in structure.get_atoms():
+        if atom.element in metal_elements:
+            if np.linalg.norm(atom.get_coord() - center) <= 8.0:
+                metals_found.append(atom.element)
+
+    for residue in structure.get_residues():
+        res_name = residue.get_resname()
+        res_id = residue.get_id()[1]
+        res_coords = np.array([a.get_coord() for a in residue.get_atoms()])
+        if np.min(np.linalg.norm(res_coords - center, axis=1)) <= 8.0: 
+            res_key = f"{res_name}{res_id}"
+            if res_key in seen_residues: continue
+            seen_residues.add(res_key)
+            if res_name in acidic_res: 
+                anchors['acidic'].append(res_key); net_charge -= 1
+            elif res_name in basic_res: 
+                anchors['basic'].append(res_key); net_charge += 1
+            elif res_name in {'PHE', 'TYR', 'TRP'}: 
+                anchors['aromatic'].append(res_key)
+            elif res_name in hydrophobic_res: 
+                anchors['hydrophobic'].append(res_key)
+
+    
+    charge_state = "positively charged" if net_charge > 1 else "negatively charged" if net_charge < -1 else "relatively neutral"
+    metal_info = f"Metals in site: {', '.join(set(metals_found))}." if metals_found else "No catalytic metals."
+    
+    
+    env_desc = (
+        f"The binding pocket is {shape_desc} and {charge_state}. {metal_info} "
+        f"CRITICAL: Within a 8.0 Angstrom local interaction shell, the following anchors are present: "
+        f"Acidic (Asp/Glu): {anchors['acidic'][:3]}; "
+        f"Basic (Arg/Lys/His): {anchors['basic'][:3]}; "
+        f"Aromatic (Phe/Tyr/Trp): {anchors['aromatic'][:3]}."
+    )
+
+    flat_results = {
+        "env_desc": env_desc,
+        "target_id": target_id
+    }
+
+    
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+        with open(os.path.join(output_dir, f"{target_id}_detail.json"), 'w') as f:
+            json.dump({"perception": flat_results, "raw_anchors": anchors, "charge": net_charge}, f, indent=4)
+
+    return flat_results
+
+# ==========================================
+
+# ==========================================
+import re
+import time
+from rdkit import Chem 
+def kgd_repair_smiles(invalid_smi, reasoning_context, error_msg, max_retries=2):
+    kgd_system = (
+        "You are the 'KGD Repair Engine'. You fix SMILES based on specific parser error messages.\n"
+        "### DIAGNOSTIC FEEDBACK:\n"
+        f"The chemical parser reported this error: {error_msg}\n\n"
+        "### REPAIR RULES:\n"
+        "1. If 'unclosed ring' is reported, check your ring closure numbers (e.g., '1', '2') and ensure they all have pairs.\n"
+        "2. If 'valence' is reported, fix the atom's bond count or add appropriate charges.\n"
+        "3. Maintain the pharmacophore described in the reasoning.\n"
+        "OUTPUT: Provide ONLY the repaired SMILES in <smiles></smiles> tags."
+    )
+    
+    kgd_user = (
+        f"Target Reasoning: {reasoning_context}\n"
+        f"Broken SMILES: {invalid_smi}\n"
+        "Please fix the error indicated in the diagnostic feedback."
+    )
+
+    messages = [
+        {"role": "system", "content": kgd_system},
+        {"role": "user", "content": kgd_user}
+    ]
+
+    for _ in range(max_retries):
+        try:
+            response = client.chat.completions.create(
+                model=MODEL_NAME, messages=messages, temperature=0.1, 
+                max_tokens=200
+            )
+            
+            if response is None: continue
+                
+            if hasattr(response, 'choices') and len(response.choices) > 0:
+                raw_content = response.choices[0].message.content
+                if raw_content is None: continue
+            else:
+                continue
+            # ============================
+            repaired_match = re.search(r'<smiles>(.*?)</smiles>', raw_content, re.IGNORECASE)
+            
+            if repaired_match:
+                repaired_smi = repaired_match.group(1).strip()
+                
+                if Chem.MolFromSmiles(repaired_smi) is not None:
+                    return repaired_smi
+        except Exception as e:
+            time.sleep(1)
+            
+    return None 
+# ==========================================
+
+# ==========================================
+def scaffold_hop_with_3d_prior(target_name, ref_smiles, pocket_features, max_retries=3):
+    system_prompt = (
+    "You are a premier De Novo Drug Designer. Your task is to generate novel lead-like molecules "
+    "from scratch under a balanced drug-design objective.\n\n"
+
+    "### STEP 1: GENERAL MOLECULAR DESIGN REASONING\n"
+    "Before generating SMILES, you MUST provide a brief 'Reasoning' section (max 4 sentences). "
+    "Because no target pocket description is available in this ablation, do NOT mention any specific residues, "
+    "metal centers, pocket shape, or spatial anchors. "
+    "Instead, reason only about general medicinal chemistry principles, including drug-likeness, synthetic accessibility, "
+    "reasonable molecular size, hydrogen-bonding capacity, aromaticity, and ligand efficiency.\n\n"
+
+    "### STEP 2: MOLECULAR GENERATION REQUIREMENTS (BALANCED OPTIMIZATION)\n"
+    "1. Generate entirely novel de novo molecules from scratch. Do not rely on any known reference inhibitors.\n"
+    "2. Optimize BOTH drug-likeness (QED > 0.6, SA < 3.0) and theoretical binding potential in a general sense.\n"
+    "3. Optimize ligand efficiency. Do NOT artificially inflate molecular size to accumulate weak interactions.\n"
+    "4. Maintain realistic 3D geometry and avoid excessive flexibility, internal steric clashes, or implausible topology.\n"
+    "5. Strictly avoid PAINS-like, reactive, toxic, or chemically unstable groups.\n"
+    "6. The SMILES must be strictly valid. Ensure all ring closures are paired and no atom exceeds allowed valence.\n\n"
+
+    "### OUTPUT FORMAT\n"
+    "Your response must follow this EXACT structure:\n"
+    "[Reasoning] Your general medicinal-chemistry reasoning here...\n"
+    "<smiles>SMILES_1</smiles>\n"
+    "<smiles>SMILES_2</smiles>\n"
+    "<smiles>SMILES_3</smiles>"
+)
+
+    
+    
+    user_prompt = (
+    f"Target ID: {target_name}\n\n"
+    "【Ablation Setting: No Pocket Sense Information】\n"
+    "No 3D pocket description, residue anchors, metal centers, charge state, or geometric shape information is provided. "
+    "You are performing generic balanced de novo lead design without target-specific pocket sensing.\n\n"
+    "Now provide a brief general reasoning section and generate 3 valid de novo lead-like SMILES candidates."
+)
+
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt}
+    ]
+
+
+    for attempt in range(max_retries):
+        try:
+            response = client.chat.completions.create(
+                model=MODEL_NAME, 
+                messages=messages, 
+                temperature=0.7, 
+                max_tokens=1500
+            )
+
+
+            
+            if response is None or not hasattr(response, 'choices') or len(response.choices) == 0:
+                continue
+                
+            raw_content = response.choices[0].message.content
+            if not raw_content:
+                continue
+            
+            
+            reasoning_match = re.search(r'\[Reasoning\](.*?)(?=<smiles>|$)', raw_content, re.S | re.I)
+            reasoning_text = reasoning_match.group(1).strip() if reasoning_match else "No explicit reasoning captured."
+            
+            smiles_candidates = re.findall(r'<smiles>(.*?)</smiles>', raw_content, re.IGNORECASE | re.DOTALL)
+            
+            
+            if smiles_candidates is None:
+                smiles_candidates = []
+                
+            if not smiles_candidates:
+                continue
+        
+                
+            valid_smiles_list = []
+            for smi in smiles_candidates:
+                smi = smi.strip().replace("SMILES:", "").strip() 
+                
+                
+                mol, error_info = check_smiles_with_error(smi)
+        
+                if mol is not None:
+                    valid_smiles_list.append(smi)
+                else:
+                    
+                    repaired_smi = kgd_repair_smiles(smi, reasoning_text, error_info)
+                    
+                    if repaired_smi:
+                        valid_smiles_list.append(repaired_smi)
+                    else:
+                        pass
+            
+            
+            if len(valid_smiles_list) > 0:
+                
+                print(f"💡 [PoT Reasoning] {target_name}:")
+                print(f"   {reasoning_text[:150]}...") 
+                
+                return valid_smiles_list, reasoning_text
+            
+
+        except Exception as e:
+            
+            
+            if hasattr(e, 'status_code'):
+                pass
+            if hasattr(e, 'response') and hasattr(e.response, 'text'):
+                pass
+                
+            time.sleep(1.5)
+            
+    return None, "All attempts failed to generate valid SMILES."
+
+
+# ==========================================
+
+# ==========================================
+def run_stage1_pipeline():
+    base_dir = os.environ.get("LIFT_TEST_DIR", "./processed_crossdocked/test")
+    csv_path = os.environ.get("LIFT_TEST_SMILES_CSV", "test_smiles.csv") 
+    
+    df = pd.read_csv(csv_path)
+    
+    test_df = df
+    
+    results = {}
+    output_file = os.path.join(os.environ.get("LIFT_CONDITIONS_DIR", "./outputs/conditions/ablations"), "smilesv3_balanced-noref-nosense.json")
+    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+
+    
+    for index, row in tqdm(test_df.iterrows(), total=len(test_df)):
+        
+        original_filename = row['pocket_path'].split('/')[-1]
+        fixed_filename = original_filename.replace('_', '-')
+        pocket_pdb_path = os.path.join(base_dir, fixed_filename)
+        target_id = fixed_filename.replace('.pdb', '')
+        
+        
+        pocket_features = analyze_pocket_and_ligand(pocket_pdb_path, row['smiles'])
+        
+        if not pocket_features:
+            continue
+            
+        gen_smiles_list, pot_reasoning = scaffold_hop_with_3d_prior(target_id, row['smiles'], pocket_features)
+        
+        if gen_smiles_list:
+            
+            results[target_id] = {
+                "reference": row['smiles'],
+                "generated": gen_smiles_list,
+                "pot_reasoning": pot_reasoning,  
+                "perception_log": pocket_features['env_desc'],
+            }
+            with open(output_file, 'w') as f:
+                json.dump(results, f, indent=4)
+    
+
+if __name__ == "__main__":
+    run_stage1_pipeline()

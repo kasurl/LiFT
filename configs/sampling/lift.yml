@@ -20,6 +20,7 @@ model_args:
     gnina: gnina
     smiles_embeddings_path: null
     val_smiles_embeddings_path: null
+    # The release ships this one embedding set for a quick test.
     test_smiles_embeddings_path: ./artifacts/embeddings/balanced-noref/smiles_features_test_LLM.pt
   eval_params:
     n_sampling_steps: 500
