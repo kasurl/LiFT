@@ -1,0 +1,31 @@
+# LiFT test-set sampling with precomputed semantic conditions.
+checkpoint: ./checkpoints/lift.ckpt
+set: test
+sample_outdir: ./outputs/samples/lift
+n_samples: 100
+sample_with_ground_truth_size: False
+device: cuda
+seed: 42
+
+sample: True
+postprocess: False
+evaluate: False
+reduce: reduce
+
+# These values override the configuration stored in the checkpoint.
+model_args:
+  virtual_nodes: [0, 5]
+  train_params:
+    datadir: ./processed_crossdocked
+    gnina: gnina
+    smiles_embeddings_path: null
+    val_smiles_embeddings_path: null
+    test_smiles_embeddings_path: ./artifacts/embeddings/balanced-noref/smiles_features_test_LLM.pt
+  eval_params:
+    n_sampling_steps: 500
+    eval_batch_size: 1
+  predictor_params:
+    use_smiles_adaln: True
+    use_smiles_features: True
+    smiles_dim: 768
+    num_rbf_time: 16
